@@ -102,7 +102,12 @@ def from_assets():
         for g in body.findall("geom"):
             if g.get("mesh") not in files:
                 continue
-            raw = (ASSETS / "meshes" / Path(files[g.get("mesh")]).name).read_bytes()
+            file = Path(files[g.get("mesh")]).name
+            if "wrist_roll" in file and os.environ.get("CBWBT_HANDS", "0") != "1":  # no hands: the arm ends in the wrist connector
+                file = file.replace("wrist_roll_link", "wrist_connector")
+                if not (ASSETS / "meshes" / file).exists():  # the connector's mesh is not in the repository: the arm is drawn up to the wrist
+                    continue
+            raw = (ASSETS / "meshes" / file).read_bytes()
             tri = np.frombuffer(raw, np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]), struct.unpack("<I", raw[80:84])[0], 84)["v"]
             points, faces = np.unique(tri.reshape(-1, 3), axis=0, return_inverse=True)
             name = body.get("name")

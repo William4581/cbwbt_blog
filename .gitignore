@@ -4,3 +4,5 @@ __pycache__/
 runs/
 .venv
 data/
+code/assets/meshes/*_wrist_connector.STL
+MUJOCO_LOG.TXT

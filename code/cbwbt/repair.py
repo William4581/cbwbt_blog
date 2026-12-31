@@ -95,7 +95,11 @@ def feet(model, ref, boxes, clearance=.025, rise=1.2, stance_lift=.05):
     return rebuild(model, q), float(lift.max()), worst
 
 
-HAND = np.array([[0, 0, -.144], [0, 0, -.02]])  # ends of the forearm capsule in the wrist frame; its radius is 0.035 m
+def hand_points(model):
+    """Centres of the balls that make up the contact shape of a wrist, in the wrist frame, and their radius: the wrist connector, or a hand's capsule."""
+    g = next(i for i in range(model.ngeom) if model.geom_bodyid[i] == model.body("left_wrist_roll_link").id and model.geom_contype[i])
+    centre, radius, half = model.geom_pos[g], model.geom_size[g, 0], model.geom_size[g, 1] * (model.geom_type[g] == mujoco.mjtGeom.mjGEOM_CAPSULE)
+    return np.array([centre - [0, 0, half], centre + [0, 0, half]]) if half else centre[None], float(radius)
 
 
 def hands(model, ref, boxes, press=.01, rise=1.2, reach=.3):
@@ -105,6 +109,7 @@ def hands(model, ref, boxes, press=.01, rise=1.2, reach=.3):
         return ref, 0.
     data, T = mujoco.MjData(model), len(ref)
     ids = [model.body(f"{s}_wrist_roll_link").id for s in ("left", "right")]
+    HAND, radius = hand_points(model)
     lift, pose = np.zeros((2, T)), np.zeros((2, T, 7))
     for t in range(T):
         data.qpos[:] = ref.qpos[t]
@@ -112,7 +117,7 @@ def hands(model, ref, boxes, press=.01, rise=1.2, reach=.3):
         for f, i in enumerate(ids):
             pose[f, t] = *data.xpos[i], *data.xquat[i]
             for p in data.xpos[i] + HAND @ data.xmat[i].reshape(3, 3).T:
-                hit = inside(boxes, p - [0, 0, .035])
+                hit = inside(boxes, p - [0, 0, radius])
                 if hit and hit[0] - press < reach:
                     lift[f, t] = max(lift[f, t], hit[0] - press)
     if not lift.any():

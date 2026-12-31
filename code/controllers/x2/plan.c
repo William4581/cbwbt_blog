@@ -24,6 +24,8 @@ static void tune(void) {
 		e = *end == ',' ? end + 1 : end;
 	}
 }
+// Contact shape of a wrist, read from the model: its radius and how far its far end lies from the wrist joint.
+static double hand_radius = .035, hand_reach = .145;
 static double ground(const double *p) { return world.n ? terrain_height(&world, p[0], p[1], 0) : 0; }
 // Height of a point above what it can rest on.
 static double above(const double *p) { return world.n ? p[2] - terrain_below(&world, p[0], p[1], p[2], .06) : p[2]; }
@@ -155,7 +157,7 @@ static double low_support(const Ref *r, int t) {
 	FOR (b, 2) {
 		int a = 10 + 3 * b;
 		Input q = r->r[t][a];
-		double drop = .035 + .145 * fmax(0., 1 - 2 * (q[1] * q[1] + q[2] * q[2]));
+		double drop = hand_radius + hand_reach * fmax(0., 1 - 2 * (q[1] * q[1] + q[2] * q[2]));
 		Vec3 palm = {r->p[t][a][0], r->p[t][a][1], r->p[t][a][2] - drop};
 		double hand = above(palm);
 		height = fmin(height, .20 + hand);
@@ -679,6 +681,11 @@ int run(mjModel *m, const mjModel *estimate, mjData *d, Node *plan, double *out,
 	Fit fit = {0};
 	// Terrain within 2.5 m of the reference. Limbs may touch a box that the reference passes within 0.8 m.
 	tune();
+	FOR (g, m->ngeom)
+		if (m->geom_bodyid[g] == 25 && m->geom_contype[g]) {
+			hand_radius = m->geom_size[3 * g];
+			hand_reach = fabs(m->geom_pos[3 * g + 2]) + (m->geom_type[g] == mjGEOM_CAPSULE ? m->geom_size[3 * g + 1] : 0);
+		}
 	terrain_read(m, &world, q, 2.5);
 	reach = 0;
 	FOR (i, world.n) {

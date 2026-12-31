@@ -7,6 +7,7 @@ way by 0.1 rad and more under full torque; these give 0.03 rad.
 """
 
 import json
+import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -19,6 +20,8 @@ JOINTS = [j["name"] for j in TABLE["joints"]]  # 31 in MJCF order; the last two 
 DEFAULT_Q = np.array(TABLE["default_qpos"])
 KP, KD, EFFORT, SPEED = (np.array([j[k] for j in TABLE["joints"]]) for k in ("kp", "kd", "effort", "speed"))
 DT, SUBSTEPS = 0.02, 4
+# The X2 of this branch has no hands: the arm ends in the wrist connector, a 33 mm ball around the last joint. CBWBT_HANDS=1 gives the hands back.
+HANDS = os.environ.get("CBWBT_HANDS", "0") == "1"
 STOP = dict(solreflimit="0.01 1", solimplimit=".98 .99 .001")
 # The 14 tracked bodies. Slot 0 is the root, slot 7 the termination anchor.
 TRACKED = ("pelvis", "left_hip_roll_link", "left_knee_link", "left_ankle_roll_link", "right_hip_roll_link",
@@ -26,10 +29,28 @@ TRACKED = ("pelvis", "left_hip_roll_link", "left_knee_link", "left_ankle_roll_li
            "left_wrist_roll_link", "right_shoulder_roll_link", "right_elbow_link", "right_wrist_roll_link")
 
 
-def build(visual=False, boxes=()):
+def build(visual=False, boxes=(), hands=None):
     """The referee's robot. `visual` adds the robot's surfaces and a scene for pictures; both change nothing in the physics.
     `boxes` is the terrain on the floor: rows (x, y, z, half x, half y, half z, yaw) of box centres in the world, m and rad."""
     root = ET.parse(ASSETS / "x2.xml").getroot()
+    if not (HANDS if hands is None else hands):
+        for side in ("left", "right"):
+            drawn = (ASSETS / "meshes" / f"{side}_wrist_connector.STL").exists()  # the connector's mesh is not in the repository; without it the ball is drawn
+            if drawn:
+                ET.SubElement(root.find("asset"), "mesh", name=f"{side}_wrist_connector", file=f"{side}_wrist_connector.STL")
+            wrist = root.find(f".//body[@name='{side}_wrist_roll_link']")
+            for geom in wrist.findall("geom"):
+                if geom.get("mesh") and drawn:
+                    geom.set("mesh", f"{side}_wrist_connector")
+                elif geom.get("mesh") and visual:
+                    for key in ("mesh", "type"):
+                        geom.attrib.pop(key, None)
+                    geom.attrib.update(type="sphere", size="0.033", pos="0 0 -0.017")
+                elif geom.get("mesh"):
+                    wrist.remove(geom)
+                else:
+                    del geom.attrib["fromto"]
+                    geom.attrib.update(type="sphere", size="0.033", pos="0 0 -0.017")
     for parent in list(root.iter()):
         for el in list(parent):
             surface = el.tag == "mesh" or el.tag == "geom" and ("mesh" in el.attrib or el.get("type") == "mesh")

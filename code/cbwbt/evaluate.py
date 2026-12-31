@@ -103,11 +103,13 @@ def surface(boxes, x, y, z=np.inf):
 
 
 def mounted(ref, boxes, least=.25):
-    """First frame at which the reference stands on a top at least `least` high: both ankles on tops, pelvis 0.5 m over them, for 0.1 s. None if never."""
-    run = 0
+    """First frame at which the reference stands on a top that it has climbed, at least `least` above the lowest surface a foot was over before:
+    both ankles on tops, pelvis 0.5 m over them, for 0.1 s. None if never; a reference that starts on a top has not climbed it."""
+    run, low = 0, np.inf
     for t in range(len(ref)):
         tops = [surface(boxes, *ref.pos[t, f, :2], ref.pos[t, f, 2] + .02) for f in FEET]
-        ok = (min(tops) >= least and all(abs(ref.pos[t, f, 2] - .073 - h) < .06 for f, h in zip(FEET, tops))
+        low = min(low, *tops)
+        ok = (min(tops) >= low + least and all(abs(ref.pos[t, f, 2] - .073 - h) < .06 for f, h in zip(FEET, tops))
               and ref.qpos[t, 2] - max(tops) > .5 and np.linalg.norm(ref.qvel[t, :3]) < .6)
         run = run + 1 if ok else 0
         if run == 5:
@@ -272,12 +274,12 @@ def _run(job):
             ref = repair.feet(_worker["model"], ref, motion.terrain(path))[0]
             if fix > 1:
                 ref = repair.hands(_worker["model"], ref, motion.terrain(path))[0]
-        if mount:
-            t = mounted(ref, motion.terrain(path))
-            if t is None:
-                return dict(clip=str(path), seed=seed, condition=condition, skipped=1)
+        t = mounted(ref, motion.terrain(path)) if mount else None
+        if t is not None:
             ref = ref.window(0, t + 1)
-        return episode(_worker["controller"], _worker["model"], ref, path, seed, condition, preview, realtime, hold=hold, outcome=outcome, clock=clock)
+        result = episode(_worker["controller"], _worker["model"], ref, path, seed, condition, preview, realtime, hold=hold, outcome=outcome, clock=clock)
+        result["part"] = "whole" if t is None else "mount"  # what was played: the whole clip, or up to standing on the box
+        return result
     except Exception as error:  # a crash is a failed episode, reported as such
         return dict(clip=str(path), seed=seed, condition=condition, survival=0., steps=0, planned=1, errors={},
                     normalized_return=0., fail=f"crash: {type(error).__name__}: {error}"[:300],
@@ -324,7 +326,7 @@ def main():
     p.add_argument("--slow", type=float, default=1., help="stretch every clip in time by this factor")
     p.add_argument("--clock", action="store_true", help="give the controller the whole clip, so that it can slow the reference while it is behind")
     p.add_argument("--repair", type=int, default=0, help="1: clear the reference's feet of the boxes first, 2: also rest its hands on the tops (cbwbt/repair.py)")
-    p.add_argument("--mount", action="store_true", help="end each clip when its reference first stands on a box top; clips that never do are skipped")
+    p.add_argument("--mount", action="store_true", help="end a clip when its reference first stands on a box top that it climbed; other clips are played whole")
     p.add_argument("--outcome", action="store_true", help="go on after the robot leaves the reference; judge by where it ends")
     a = p.parse_args()
     clips = [c for c in a.clips.read_text().split("\n") if c.strip()][:a.limit]
@@ -332,8 +334,6 @@ def main():
             for s in range(a.first_seed, a.first_seed + a.seeds)]
     start, rows = time.time(), []
     for r in run(a.controller, jobs, a.workers):
-        if r.get("skipped"):
-            continue
         rows.append(r)
         print(f"{r['condition']:8s} {'ok  ' if r['survival'] else 'FAIL'} {'top' if r.get('arrived') else '   '} {r['steps']:3d}/{r['planned']:3d} "
               f"ret {r['normalized_return']:.3f} p99 {r['ms']['p99']:.2f} ms {Path(r['clip']).name[:70]} "

@@ -47,19 +47,20 @@ def run(clip, mode, seeds):
 
 
 def hands_used(qpos, boxes):
-    """Whether a forearm capsule comes within 1 cm of a box in the shown part of the run."""
+    """Whether a wrist comes within 1 cm of a box in the shown part of the run."""
     model = plant.build()
     data = mujoco.MjData(model)
     wrists = [model.body(f"{s}_wrist_roll_link").id for s in ("left", "right")]
+    points, radius = repair.hand_points(model)
     for q in qpos[max(0, len(qpos) - int(LAST / plant.DT))::2]:
         data.qpos[:] = q
         mujoco.mj_kinematics(model, data)
         for i in wrists:
-            for p in data.xpos[i] + repair.HAND @ data.xmat[i].reshape(3, 3).T:
+            for p in data.xpos[i] + points @ data.xmat[i].reshape(3, 3).T:
                 for cx, cy, cz, hx, hy, hz, yaw in boxes:
                     c, s_, dx, dy = np.cos(yaw), np.sin(yaw), p[0] - cx, p[1] - cy
                     gap = np.maximum(np.abs([c * dx + s_ * dy, c * dy - s_ * dx, p[2] - cz]) - [hx, hy, hz], 0)
-                    if np.linalg.norm(gap) < .035 + .01:
+                    if np.linalg.norm(gap) < radius + .01:
                         return True
     return False
 
@@ -108,7 +109,7 @@ def main():
         clip, mode, title, second = part.split("|")
         qpos, boxes, result = run(a.root / clip, mode, range(a.seeds))
         if second == "auto":
-            second = "With the hands on the box" if hands_used(qpos, boxes) else "Feet only"
+            second = "With the wrists on the box" if hands_used(qpos, boxes) else "Feet only"
             print("second line:", second, flush=True)
         s = scene(qpos, boxes, size, a.samples)
         if a.stills:
