@@ -70,6 +70,29 @@
     return el("div", { className: "row" }, el("span", { textContent: NAME[n] }), el("div", {}, bar), el("span", { textContent: `${a} of ${b}` }));
   }))));
 
+  // What makes it work: finished motions out of 48, in bars and over the size of the program and its look-ahead
+  const PALE = "#b3c4fa", WHY = DATA.why;
+  for (const [key, tone] of [["others", n => n === "Ours" ? TONE.ours : TONE.net], ["rules", n => n === "All rules" ? TONE.ours : PALE]])
+    $(`[data-bars=${key}]`).append(...WHY[key].map(([name, v]) => { const bar = el("i"); bar.style.cssText = `width:${100 * v / WHY.of}%;--k:${tone(name)}`; return el("div", { className: "row" }, el("span", { textContent: name }), el("div", {}, bar), el("span", { textContent: v })); }));
+  const finished = (key, max, ticks, unit, draw) => svg($(`[data-chart=${key}]`), 250, (add, w, h) => {
+    const l = 30, b = 46, t = 10, x = v => l + (w - l - 10) * v / max, y = v => h - b - (h - b - t) * v / WHY.of;
+    for (const v of [0, 12, 24, 36, 48]) { add("line", { x1: l, x2: w - 10, y1: y(v), y2: y(v), stroke: v ? "#12151718" : "#121517" }); add("text", { x: l - 8, y: y(v) + 5, "text-anchor": "end" }, v); }
+    for (const v of ticks) add("text", { x: x(v), y: h - b + 20, "text-anchor": "middle" }, v);
+    add("text", { x: x(max / 2), y: h - 4, "text-anchor": "middle" }, unit); draw(add, x, y);
+  });
+  const line = pts => ({ d: pts.map(([a, b], k) => `${k ? "L" : "M"}${a.toFixed(1)} ${b.toFixed(1)}`).join(""), fill: "none", stroke: TONE.ours, "stroke-width": 3, "stroke-linejoin": "round" });
+  finished("size", 100, [0, 20, 40, 60, 80, 100], "Size of the program (KB)", (add, x, y) => {
+    const at = Math.min(x(56), x(100) - 156); let best = 0; const steps = []; for (const [kb, v] of WHY.versions) if (v > best) { steps.push([x(kb), y(best)], [x(kb), y(v)]); best = v; } steps.push([x(WHY.versions.at(-1)[0]), y(best)]);
+    for (const [kb, v, sensors] of WHY.versions) add("circle", { cx: x(kb), cy: y(v), r: 4, fill: sensors ? TONE.ours : PALE, stroke: "#fff", "stroke-width": 1 });
+    add("path", line(steps));
+    [["Reads the exact state", PALE], ["Reads only sensors", TONE.ours]].forEach(([words, fill], k) => { add("circle", { cx: at, cy: y(13 - 6 * k) - 5, r: 5, fill }); add("text", { x: at + 12, y: y(13 - 6 * k) }, words); });
+  });
+  finished("ahead", .8, [0, .2, .4, .6, .8], "Look-ahead of the planner (s)", (add, x, y) => {
+    add("path", line(WHY.ahead.map(([s, v]) => [x(s), y(v)])));
+    for (const [s, v] of WHY.ahead) add("circle", { cx: x(s), cy: y(v), r: s === .32 ? 6 : 4, fill: s === .32 ? "#121517" : TONE.ours, stroke: "#fff", "stroke-width": 1.5 });
+    const used = WHY.ahead.find(p => p[0] === .32); add("text", { x: x(.32) - 6, y: y(used[1]) + 26, class: "strong" }, "Used: 0.32 s");
+  });
+
   // Code viewer
   const listing = $(".listing"), pre = $("pre", listing), files = $(".files"), robots = $(".robots"), size = $(".size"), ROBOTS = { x2: "X2", t2: "T2" }; let now = "", robot = "x2";
   const words = { c: /\b(?:static|const|inline|void|double|float|int|char|struct|typedef|return|if|else|for|while|do|break|continue|sizeof|restrict)\b|#\w+/g, py: /\b(?:def|class|return|if|elif|else|for|while|in|import|from|as|not|and|or|None|True|False|self|lambda|break|continue)\b/g };

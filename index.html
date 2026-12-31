@@ -78,6 +78,11 @@
       <p class="caption" style="text-align:center">24 balls of 1 kg at 8&nbsp;m/s. The robot finished all 16 runs like this one.</p>
       <figure class="figure" style="width:min(1120px, 100vw - 40px)"><video muted playsinline loop preload="none" data-film="films/crew.mp4" poster="posters/crew.webp" style="aspect-ratio:16/9" aria-label="Sixteen robots dance in step"></video></figure>
       <p class="caption" style="text-align:center">16 robots, 16 separate runs of the same program. All of them finish.</p>
+
+      <h3>What makes it work</h3>
+      <div class="copy"><p>The planner alone falls in all 48 practice motions. Rules for balance and foot placement, added to the same planner, let it finish 42. Other model-based controllers finish at most 10. All four charts count finished motions out of 48.</p></div>
+      <div class="figure pair" id="why"><div data-bars="others"><h4>Ahead of other model-based controllers</h4></div><div data-bars="rules"><h4>The rules make the difference</h4></div><div class="chart" data-chart="size"><h4>More code helps up to about 40&nbsp;KB</h4></div><div class="chart" data-chart="ahead"><h4>Looking 0.24&nbsp;s ahead is enough</h4></div></div>
+      <p class="caption">LAFAN1 motions that were used in development, on the X2, one run each, without delay for computing. The unseen motions of Table 1 are harder. The two MPC controllers read the exact state of the robot, ours only its sensors. iLQR + MuJoCo is the method of J. Zhang et al. <span class="cite">[<a href="#ref-9">9</a>]</span> with its public solver, centroidal MPC + QP our own implementation of the approach of S. Zhang et al. <span class="cite">[<a href="#ref-10">10</a>]</span>, whose code is not public. Lower left: 118 earlier versions of the program, with a line through the best up to each size.</p>
     </section>
 
     <section id="method">
@@ -215,6 +220,8 @@ target = controller.act(obs, preview)     # joint targets, every 20&nbsp;ms</cod
         <li id="ref-6">J. Pratt, J. Carff, S. Drakunov, A. Goswami. Capture point: A step toward humanoid push recovery. <i>IEEE-RAS International Conference on Humanoid Robots</i>, 200–207 (2006).</li>
         <li id="ref-7">Bones Studio. BONES-SEED, motion capture data for humanoid robots (2026). <a href="https://huggingface.co/datasets/bones-studio/seed">Data set</a>, <a href="https://bones.studio/">Bones Studio</a></li>
         <li id="ref-8">J. Weng. Learning beyond gradients (2026). <a href="https://trinkle23897.github.io/learning-beyond-gradients/">Article</a></li>
+        <li id="ref-9">J. Z. Zhang et al. Whole-body model-predictive control of legged robots with MuJoCo (2025). <a href="https://arxiv.org/abs/2503.04613">arXiv</a></li>
+        <li id="ref-10">S. Zhang et al. Dynamic whole-body dancing with humanoid robots: A model-based control approach (2026). <a href="https://arxiv.org/abs/2604.03999">arXiv</a></li>
       </ol>
       <p class="sources">The agents could also read HeuristicWBC, an earlier tracker for the X2 without a network. Motions: LAFAN1 by Ubisoft La Forge, CC BY-NC-ND 4.0, and BONES-SEED, motion data by Bones Studio. Robot models: AgiBot X2, Mulan PSL v2, and Booster T2, BSD 3-Clause. Typefaces: Geist and Geist Mono, SIL Open Font License. Equations: KaTeX, MIT License.</p>
     </section>
