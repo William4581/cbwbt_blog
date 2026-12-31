@@ -112,6 +112,9 @@ td b { font-weight:650 } td small { margin-left:.5em }
 
 #types { display:grid; grid-template-columns:1fr 1fr; gap:28px 44px }
 #types h4 { margin-bottom:8px }
+#why { width:min(1120px, 100vw - 40px); gap:52px 56px }
+#why h4 { margin-bottom:12px }
+#why .row { grid-template-columns:176px 1fr 30px; line-height:2.05 }
 .row { display:grid; grid-template-columns:92px 1fr 74px; align-items:center; gap:10px; font-size:15px; line-height:1.7 }
 .row i { display:block; height:13px; background:var(--k) }
 .row span:last-child { text-align:right; color:var(--soft) }

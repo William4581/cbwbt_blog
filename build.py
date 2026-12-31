@@ -135,6 +135,6 @@ s = re.sub(r"(?<=>)[^<]+", lambda m: re.sub(r"(\d) (KB|MB|ms|mm|cm|m|s)\b", r"\1
 assert "{{" not in re.sub(r"<annotation.*?</annotation>", "", s), "placeholder left"
 (H / "site/index.html").write_text("<!doctype html>\n<!-- Written by build.py from page.html. Edit page.html. -->" + s[len("<!doctype html>"):])
 code = {r: {x: (p / x).read_text() for x in FILES} for r, p in PROGRAM.items()}
-show = dict(estimate=raw["estimate"], time={k: raw["time"][k] for k in ("steps", "max", "hist")}, types=dict(net=net["lafan"]["sim"]["types"], ours=ours["x2"]["lafan"]["sim"]["types"]), map=cmap["files"])
+show = dict(why=raw["why"], estimate=raw["estimate"], time={k: raw["time"][k] for k in ("steps", "max", "hist")}, types=dict(net=net["lafan"]["sim"]["types"], ours=ours["x2"]["lafan"]["sim"]["types"]), map=cmap["files"])
 (H / "site/data.js").write_text("const DATA = " + json.dumps(show, separators=(",", ":")) + ";\nconst CODE = " + json.dumps(code, ensure_ascii=False).replace("</", "<\\/") + ";\n")
 words = len(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style|math|span class=\"katex).*?</\1>", " ", s, flags=re.S)).split()); print("built,", words, "words with formulas")
