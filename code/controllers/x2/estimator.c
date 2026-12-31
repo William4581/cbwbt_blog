@@ -2,6 +2,8 @@
 // The model and mjData are private to this episode.
 #include <mujoco/mujoco.h>
 
+#include "terrain.h"
+
 #define DT .005
 #define SQUARE(x) ((x) * (x))
 #define SAVED_STATE (mjSTATE_QPOS | mjSTATE_QVEL | mjSTATE_WARMSTART)
@@ -143,6 +145,8 @@ int f(mjModel *model, mjData *state, Filter *filter, Sample *sample,
            *arm = model->site_pos, *last_quat = filter->last_quat, *loss = filter->loss;
     Row *P = filter->P;
     int *issued_at = filter->issued_at;
+    Terrain world;
+    terrain_read(model, &world, qpos, 2.5);
 
     // Braking always has full torque. Recover that full limit before every trial
     // so the signed 90%-to-100% taper cannot accumulate, even after a reversal.
@@ -315,9 +319,12 @@ int f(mjModel *model, mjData *state, Filter *filter, Sample *sample,
         // mismatch increases velocity uncertainty during impacts.
         double gap = .3;
         for (int j = 1; j < model->ngeom; j++) {
-            double *size = model->geom_size + 3 * j;
-            gap = fmin(gap, state->geom_xpos[3 * j + 2] - *size -
-                                fabs(state->geom_xmat[j * 9 + 8]) * size[1]);
+            if (!model->geom_bodyid[j]) {
+                continue;
+            }
+            double *size = model->geom_size + 3 * j, *centre = state->geom_xpos + 3 * j,
+                   low = centre[2] - *size - fabs(state->geom_xmat[j * 9 + 8]) * size[1];
+            gap = fmin(gap, low - terrain_below(&world, centre[0], centre[1], low, .06));
         }
         double vertical_error = inertial[2] - predicted[2];
         double shock =
@@ -393,7 +400,7 @@ int f(mjModel *model, mjData *state, Filter *filter, Sample *sample,
                                    (double[3]){.038 - .087 * mju_clip(45 * rotation[6], -1, 1),
                                                -.034 * mju_clip(45 * rotation[7], -1, 1), -.073});
                     mju_addTo3(point, state->xpos + 3 * foot);
-                    if (point[2] > .0045) {
+                    if (point[2] - terrain_below(&world, point[0], point[1], point[2], .06) > .0045) {
                         continue;
                     }
                     mj_jac(model, state, *jac, 0, point, foot);

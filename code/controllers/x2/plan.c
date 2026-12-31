@@ -1,7 +1,32 @@
 #include <math.h>
 #include <mujoco/mujoco.h>
 #include <string.h>
+#include <stdlib.h>
 #include <time.h>
+
+#include "terrain.h"
+
+// Boxes near the robot, read from the model at every command, and whether any is within reach.
+static Terrain world;
+static int reach;
+// Terrain constants, fitted in simulation. CBWBT_TUNE="i=value,..." overrides single entries for experiments.
+// 0 position error the planner may be asked to close near a box, m
+static double T[32] = {.078};
+static void tune(void) {
+	static int done;
+	if (done++) return;
+	const char *e = getenv("CBWBT_TUNE");
+	while (e && *e) {
+		char *end;
+		long i = strtol(e, &end, 10);
+		if (*end != '=' || i < 0 || i >= 32) break;
+		T[i] = strtod(end + 1, &end);
+		e = *end == ',' ? end + 1 : end;
+	}
+}
+static double ground(const double *p) { return world.n ? terrain_height(&world, p[0], p[1], 0) : 0; }
+// Height of a point above what it can rest on.
+static double above(const double *p) { return world.n ? p[2] - terrain_below(&world, p[0], p[1], p[2], .06) : p[2]; }
 
 // X2 whole-body tracking. All storage and prediction use MuJoCo joint order.
 // Gains for ordinary and fast locomotion, fitted in simulation.
@@ -96,7 +121,7 @@ static void support(const Ref *r, Support *s, int len) {
 		FOR (b, 2) {
 			int foot = 3 + 3 * b;
 			Input f = r->p[i][foot], q = r->r[i][foot];
-			w[b] = exp(-fmax(f[2] - .09, 0) / .035 - mju_norm3(r->l[i][foot]) / .43);
+			w[b] = exp(-fmax(above(f) - .09, 0) / .035 - mju_norm3(r->l[i][foot]) / .43);
 			sum += w[b];
 			loc[b][0] = f[0] + .030 * (1 - 2 * (q[2] * q[2] + q[3] * q[3]));
 			loc[b][1] = f[1] + .060 * (q[0] * q[3] + q[1] * q[2]);
@@ -105,7 +130,7 @@ static void support(const Ref *r, Support *s, int len) {
 		int d = mju_min(4, mju_min(i, len - i - 1));
 		double z = r->p[i][0][2], g = 9.81;
 		if (d >= 2) g += (r->p[i + d][0][2] + r->p[i - d][0][2] - 2 * z) / (.0004 * d * d);
-		double h = fmin(r->p[i][3][2], r->p[i][6][2]);
+		double h = fmin(above(r->p[i][3]), above(r->p[i][6]));
 		g = fmin(36., fmax(0., g)) * unit((.22 - h) / .08);
 		double b = 1 / (1 + DT * a * (g / .67));
 		a = (a + DT) * b;
@@ -124,16 +149,21 @@ static void support(const Ref *r, Support *s, int len) {
 
 static double low_support(const Ref *r, int t) {
 	// Reduce upright balance feedback at knee and hand support.
-	double height = r->p[t][0][2], knee = fmin(r->p[t][2][2], r->p[t][5][2]);
+	// On terrain the pelvis is measured from the highest surface that carries a hand, a knee or a foot.
+	double base = above(r->p[t][0]), knee = fmin(above(r->p[t][2]), above(r->p[t][5]));
+	double height = base;
 	FOR (b, 2) {
 		int a = 10 + 3 * b;
 		Input q = r->r[t][a];
-		double hand = r->p[t][a][2] - .035 - .145 * fmax(0., 1 - 2 * (q[1] * q[1] + q[2] * q[2]));
+		double drop = .035 + .145 * fmax(0., 1 - 2 * (q[1] * q[1] + q[2] * q[2]));
+		Vec3 palm = {r->p[t][a][0], r->p[t][a][1], r->p[t][a][2] - drop};
+		double hand = above(palm);
 		height = fmin(height, .20 + hand);
+		if (world.n && hand < .06) base = fmin(base, r->p[t][0][2] - (palm[2] - hand));
 	}
-	double hands = fmin((.38 - height) / .12, (.56 - r->p[t][0][2]) / .12);
+	double hands = fmin((.38 - height) / .12, (.56 - base) / .12);
 	double knees = fmin(.82, (.19 - knee) / .11);
-	return unit(fmax(fmin(hands, 1.44 - r->p[t][0][2] * 1.65), knees));
+	return unit(fmax(fmin(hands, 1.44 - base * 1.65), knees));
 }
 
 static double clip(double x, double a) { return fmax(-a, fmin(x, a)); }
@@ -240,34 +270,56 @@ static void advance(mjModel *m, mjData *d, Node *n, Input K, int exact, int whee
 	Vec3 point[64];
 	Tangent shear[64];
 	Pair force[V] = {0};
-	int sliding[64], ids[64], count = 0;
+	double gap[64];
+	int sliding[64], ids[64], level[64], count = 0;
+	// Express a contact Jacobian in its own frame: two tangents, then the normal. Level ground keeps world axes.
+	void frame(int c, const double *normal) {
+		level[c] = normal[2] > .999;
+		if (level[c]) return;
+		Vec3 a, b, up = {0, 0, 1}, x = {1, 0, 0};
+		mju_cross(a, fabs(normal[2]) < .9 ? up : x, normal);
+		mju_normalize3(a);
+		mju_cross(b, normal, a);
+		DOF (i) {
+			double v[3] = {J[c][0][i], J[c][1][i], J[c][2][i]};
+			J[c][0][i] = mju_dot3(a, v);
+			J[c][1][i] = mju_dot3(b, v);
+			J[c][2][i] = mju_dot3(normal, v);
+		}
+	}
 	FOR (side, 2)
 		FOR (c, 4) {
 			int id = 7 + 7 * side;
 			double *pt = point[count];
+			Vec3 normal = {0, 0, 1};
 			mju_mulMatVec3(pt, BODY_ROT + 9 * id, (double[3]){c % 2 ? .13 : -.055, c < 2 ? .044 : -.044, -.073});
 			mju_addTo3(pt, BODY_POS + 3 * id);
-			if (pt[2] > .1) continue;
+			gap[count] = world.n ? terrain_sdf(&world, pt, normal) : pt[2];
+			if (gap[count] > .1) continue;
 			mj_jac(m, d, *J[count], NULL, pt, id);
+			frame(count, normal);
 			ids[count++] = id;
 		}
 	int nfoot = count;
 	// Ground close to either cap of a limb can supply friction and a normal force.
-	if (n->q[2] < .61 || wheel)
+	if (n->q[2] - ground(n->q) < .61 || wheel || reach)
 		RANGE (g, 1, m->ngeom) {
 			int id = m->geom_bodyid[g];
-			if (id == 7 || id == 14 || !m->geom_contype[g]) continue;
-			Vec3 center;
+			if (!id || id == 7 || id == 14 || !m->geom_contype[g]) continue;
+			Vec3 center, normal = {0, 0, 1};
 			double axis[9];
 			double r = m->geom_size[3 * g], h = m->geom_size[3 * g + 1];
 			mj_local2Global(d, center, axis, m->geom_pos + 3 * g, m->geom_quat + 4 * g, id, 0);
-			if (center[2] - r - h > .045) continue;
+			if ((world.n ? terrain_sdf(&world, center, normal) : center[2]) - r - h > .045) continue;
 			FOR (a, (h > 0 ? 2 : 1)) {
+				if (count == 64) break;
 				double *pt = point[count];
 				FOR (k, 3) pt[k] = center[k] + (a ? h : -h) * axis[3 * k + 2];
-				pt[2] -= r;
-				if (pt[2] > .045) continue;
+				gap[count] = (world.n ? terrain_sdf(&world, pt, normal) : pt[2]) - r;
+				if (gap[count] > .045) continue;
+				mju_addToScl3(pt, normal, -r);
 				mj_jac(m, d, *J[count], NULL, pt, id);
+				frame(count, normal);
 				ids[count++] = id;
 			}
 		}
@@ -282,7 +334,7 @@ static void advance(mjModel *m, mjData *d, Node *n, Input K, int exact, int whee
 		if (f[i] * n->v[i] > 0) cap[i] *= unit(10 * (1 - fabs(n->v[i]) / rated[j]));
 	}
 	int free_last = 0;
-	RANGE (iter, n->q[2] < .33, 5) {
+	RANGE (iter, n->q[2] - ground(n->q) < .33, 5) {
 		int free_now = !count;
 		JOINT (i) {
 			ratio[i] = fmin(1., cap[i] / (fabs(f[i] - damp[i] * x[i]) + 1e-6));
@@ -304,7 +356,7 @@ static void advance(mjModel *m, mjData *d, Node *n, Input K, int exact, int whee
 			double cs = c < nfoot ? K[28] : fmin(1350., 220. / m->body_invweight0[2 * ids[c]]);
 			double rate = c < nfoot ? K[29] : 26;
 			// Smoothed unilateral normal force and slip-dependent friction.
-			double y = vel[2] + rate * point[c][2], e = sqrt(y * y + K[30]);
+			double y = vel[2] + rate * gap[c], e = sqrt(y * y + K[30]);
 			double normal = cs * (e - y), k = cs * (1 - y / e);
 			double t = fmin(K[26], (c < nfoot ? K[27] + K[38] * (mu - K[27]) : .74) * normal /
 			                           sqrt(.0001 + vel[0] * vel[0] + vel[1] * vel[1]));
@@ -322,7 +374,7 @@ static void advance(mjModel *m, mjData *d, Node *n, Input K, int exact, int whee
 				int width = i + 4 <= last ? 4 * (1 + i / 4) : last;
 				FOR (l, width) D[i][l] += a * j[0][l] + h * j[1][l] + z * j[2][l];
 				if (iter == 4) {
-					XY (l) force[i][l] += DT * normal * j[l][i];
+					if (level[c]) XY (l) force[i][l] += DT * normal * j[l][i];
 					if (sliding[c]) z -= shear[c][i];
 					FOR (l, last) F[i][l] -= rate * z * j[2][l];
 				}
@@ -625,6 +677,18 @@ int run(mjModel *m, const mjModel *estimate, mjData *d, Node *plan, double *out,
     Input sent, Input q, Input v, Input p, Input r, Input l, int lag, int count, int len, double deadline) {
 	double target[51][Q], rex[51][14][4];
 	Fit fit = {0};
+	// Terrain within 2.5 m of the reference. Limbs may touch a box that the reference passes within 0.8 m.
+	tune();
+	terrain_read(m, &world, q, 2.5);
+	reach = 0;
+	FOR (i, world.n) {
+		const TBox *b = world.b + i;
+		for (int t = 0; t < len; t += 5) {
+			double dx = q[t * Q] - b->c[0], dy = q[t * Q + 1] - b->c[1];
+			double x = fabs(b->cs * dx + b->sn * dy) - b->h[0], y = fabs(b->cs * dy - b->sn * dx) - b->h[1];
+			reach |= hypot(fmax(x, 0), fmax(y, 0)) < .8;
+		}
+	}
 	FOR (j, 12) fit.bias[j] = -estimate->actuator_biasprm[10 * j] / KP(j);
 	mju_copy3(m->body_ipos + 54, estimate->body_ipos + 54);
 	FOR (g, m->ngeom)
@@ -656,7 +720,7 @@ int run(mjModel *m, const mjModel *estimate, mjData *d, Node *plan, double *out,
 	lag++;
 	// A fast two-foot start cues a forward crouch until the inversion is visible.
 	if (inversion_at < 0 ? inversion_at > -count : count - inversion_at > 44) inversion_at = heading = mem[3] = 0;
-	int seek = inversion_at <= 0 && len >= 36;
+	int seek = inversion_at <= 0 && len >= 36 && !reach;
 	if (seek && mju_dot(v, v, 6) < .0144 && fmax(p[11], p[20]) < .12 && up(r) < .94 && fmax(p[473], p[482]) > .12 &&
 	    hypot(q[30 * Q] - q[0], q[30 * Q + 1] - q[1]) > .95) {
 		mem[3] = 1;
@@ -743,12 +807,12 @@ int run(mjModel *m, const mjModel *estimate, mjData *d, Node *plan, double *out,
 		    hypot(target[i + end][0] - target[i][0], target[i + end][1] - target[i][1]) / (DT * mju_max(1, end)));
 	// Use a separate controller calibration in flight and on fast approaches.
 	double height = 0;
-	FOR (i, len) height = fmax(height, fmin(ref.p[i][3][2], ref.p[i][6][2]));
+	FOR (i, len) height = fmax(height, fmin(above(ref.p[i][3]), above(ref.p[i][6])));
 	// Hold the faster calibration for up to 400 ms.
 	double *mode = mem + 18;
 	double fast = fmax((peak - 1.65) / 0.85, (height - 0.185) / .14);
 	*mode = wheel || settle ? 0 : unit(fmax(fast, *mode - .05));
-	double low = unit((.565 - q[2]) / .16);
+	double low = unit((.565 - above(q)) / .16);
 	*mode *= 1. - low;
 	double K[41];
 	FOR (j, 41) K[j] = reference_gain[j] + *mode * (fast_gain[j] - reference_gain[j]);
@@ -810,7 +874,7 @@ int run(mjModel *m, const mjModel *estimate, mjData *d, Node *plan, double *out,
 			pose[5] *= 1 - .48 * brake;
 			mju_normalize4(pose + 3);
 			mju_quat2Mat(R, pose + 3);
-			pose[2] += w * clip(.627 - pose[2], .08);
+			pose[2] += w * clip(.627 + ground(pose) - pose[2], .08);
 			speed[2] *= 1 - w;
 			// The difference of the two reference feet supplies stride phase.
 			double diff[3];
@@ -829,7 +893,7 @@ int run(mjModel *m, const mjModel *estimate, mjData *d, Node *plan, double *out,
 					x[k] += brake * (pose[k] + sign * reach - x[k]);
 				}
 				x[2] -= K[33] * run;
-				x[2] += brake * (.073 + .09 * pace * unit(4 * sign * diff[2]) - x[2]);
+				x[2] += brake * (.073 + ground(x) + .09 * pace * unit(4 * sign * diff[2]) - x[2]);
 			}
 		}
 		ref.v = linear;
@@ -851,7 +915,7 @@ int run(mjModel *m, const mjModel *estimate, mjData *d, Node *plan, double *out,
 		double speed = 0;
 		DOF (i) speed += (J[k][i] + (1 - 2 * k) * L[1 - k][i] / K[16]) * (RATE[i] - ref.v[start][i]);
 		// Limit the demand to catch up when momentum carries us away.
-		ref.drift[k] = dx[k] - clip(dx[k], K[17]) + K[18] * speed;
+		ref.drift[k] = dx[k] - clip(dx[k], reach ? T[0] : K[17]) + K[18] * speed;
 		response[k] = speed;
 	}
 	_Static_assert((H + 2) * sizeof(Node) <= (1u << 20), "preview storage");

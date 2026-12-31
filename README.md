@@ -13,6 +13,38 @@ A program makes the AgiBot X2 Ultra follow human motion without a neural network
 - **Skills:** walking, running, jumping, dancing, crawling, rolling, getting up, cartwheels and back flips, all within the speed limits of the motors.
 - **State of testing:** all results are from simulation. The ROS 2 node has been tested with a simulated robot on the same messages. **Nothing has run on a real X2 yet.**
 
+## Branch `parkour`: the same program on boxes
+
+![The X2 gets onto a 61 cm box and a 65 cm box with its hands on the box, and comes down from a 67 cm box](media/parkour.webp)
+
+This branch lets the program follow motions over box terrain: steps up and down, jumps down, and climbs with the hands on the box. It is still
+reference tracking. It needs a full-body motion for the obstacle and it is told where the boxes are. Film: [`media/parkour.mp4`](media/parkour.mp4),
+made by [`code/demos/parkour.py`](code/demos/parkour.py). Its three runs use sensors only, with hidden friction, mass centre and encoder offsets. The first
+is the second random draw: in the first draw the robot got onto the box but did not stand still.
+
+What changed (details in [`code/PARKOUR.md`](code/PARKOUR.md)):
+
+- **Planner and estimator** (`plan.c`, `estimator.c`, `terrain.h`): contacts against boxes with the normal of the nearest face, and every rule that
+  used a height above the floor now uses the height above the surface below.
+- **Reference repair** (`cbwbt/repair.py`): recorded and generated motions pass their feet through box edges and bury their hands in box tops. Feet
+  are lifted or moved clear and hands are raised to rest on the top, before tracking.
+- **Test** (`cbwbt/evaluate.py`): boxes in the simulation, a clip may end when its reference first stands on a top (`--mount`), a hold at the end
+  (`--hold`), and scoring by where the robot ends (`--outcome`).
+
+Results in simulation, 240 motions the program was not tuned on, sensors only, computing time counted as delay. Each motion ends when its reference
+stands on the box, then 3 s of standing. Finished = the pelvis ends within 0.5 m (0.15 m in height) of the reference's, upright:
+
+| Motions | No randomization | Hidden friction, mass centre, encoder offsets, start, 0-40 ms delay |
+|---|---|---|
+| Motions from the step-up, step-down and jump-down lists (tops 25-74 cm) | 63 of 66 | 55 of 66 |
+| Climbs with the hands, from rollouts of a learned policy (65 cm) | 18 of 40 | 7 of 40 |
+| Climbs with the hands, PHP motions (65 cm) | 8 of 40 | 0 of 40 |
+| Climbs that crawl onto the box on the knees (42-73 cm) | 1 of 40 | 2 of 40 |
+
+By height of the box, no randomization: 25-40 cm 14 of 16, 40-50 cm 22 of 42, 50-60 cm 12 of 24, 60-70 cm 39 of 97, above 70 cm 3 of 7.
+The state estimator is not what limits it: with the simulator's exact state the total is 96 of 186 against 90 with sensors. Generated motions whose
+feet slide or that jump without a push are not followed (6 of 30). The motions are not included; their collections do not allow passing them on.
+
 **Page:** https://fxxie2.github.io/cbwbt_blog/ · **Film:** [the program beside the learned policy SuperMimic](site/films/side_by_side.mp4)
 
 ## Test it

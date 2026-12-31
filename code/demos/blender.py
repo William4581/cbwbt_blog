@@ -1,7 +1,7 @@
 """Draws the pictures of a film in a white studio, path-traced. Called by film.py:   blender -b -P demos/blender.py -- SCENE.npz OUT FIRST STEP
 
 SCENE.npz: bodies [B] names, pos [T, R, B, 3] and quat [T, R, B, 4] of every robot's links, balls [T, K, 4] (centre, radius), eye and look [T, 3], lens, size,
-samples. Environment X2_GLB: a finer model of the X2 with one material per part. Without it, the surfaces in assets/meshes are used."""
+samples, and optionally boxes [K, 7] of terrain (centre, half sizes, yaw). Environment X2_GLB: a finer model of the X2 with one material per part. Without it, the surfaces in assets/meshes are used."""
 
 import json
 import math
@@ -30,7 +30,7 @@ def linear(h):
 
 # colour, roughness, metal, coat
 FINISH = dict(x2_shell=("ECEEEF", .6, 0, .05), x2_dark=("202124", .5, 0, 0), x2_head=("26282C", .4, 0, .15), x2_glass=("08090A", .06, 0, 1), x2_visor=("1A1B1D", .4, 0, .2),
-              x2_lens=("0D0D0F", .12, 0, .8), x2_metal=("8F9499", .5, .3, 0), x2_foot=("E9B920", .55, 0, 0), x2_sole=("1E1F21", .8, 0, 0), ball=("F0501E", .5, 0, .1))
+              x2_lens=("0D0D0F", .12, 0, .8), x2_metal=("8F9499", .5, .3, 0), x2_foot=("E9B920", .55, 0, 0), x2_sole=("1E1F21", .8, 0, 0), ball=("F0501E", .5, 0, .1), box=("AEB3BA", .75, 0, 0))
 made = {}
 
 
@@ -130,6 +130,15 @@ if S["balls"].shape[1]:
     ball.shade_smooth()
     ball.materials.append(material("ball"))
     balls = [add(ball) for _ in range(S["balls"].shape[1])]
+
+for k, (x, y, z, hx, hy, hz, yaw) in enumerate(S["boxes"] if "boxes" in S else ()):
+    # Overlapping boxes of one height would share a face: each next one is 0.2 mm lower.
+    bpy.ops.mesh.primitive_cube_add(size=2, location=(x, y, z - 1e-4 * k), scale=(hx, hy, hz - 1e-4 * k), rotation=(0, 0, yaw))
+    box = bpy.context.object
+    bpy.ops.object.transform_apply(scale=True)
+    box.data.materials.append(material("box"))
+    bevel = box.modifiers.new("edge", "BEVEL")
+    bevel.width, bevel.segments = .006, 3
 
 bpy.ops.mesh.primitive_plane_add(size=300)
 bpy.context.object.is_shadow_catcher = True

@@ -26,8 +26,9 @@ TRACKED = ("pelvis", "left_hip_roll_link", "left_knee_link", "left_ankle_roll_li
            "left_wrist_roll_link", "right_shoulder_roll_link", "right_elbow_link", "right_wrist_roll_link")
 
 
-def build(visual=False):
-    """The referee's robot. `visual` adds the robot's surfaces and a scene for pictures; both change nothing in the physics."""
+def build(visual=False, boxes=()):
+    """The referee's robot. `visual` adds the robot's surfaces and a scene for pictures; both change nothing in the physics.
+    `boxes` is the terrain on the floor: rows (x, y, z, half x, half y, half z, yaw) of box centres in the world, m and rad."""
     root = ET.parse(ASSETS / "x2.xml").getroot()
     for parent in list(root.iter()):
         for el in list(parent):
@@ -38,6 +39,11 @@ def build(visual=False):
     world = root.find("worldbody")
     world.insert(0, ET.Element("geom", name="floor", type="plane", size="0 0 0.1", friction="1 .005 .0001",
                                contype="1", conaffinity="1", condim="3"))
+    for i, b in enumerate(boxes):
+        # Terrain follows the floor in the geom list, on the world body. Friction 1 as the floor: the foot's 0.6 has priority.
+        world.insert(1 + i, ET.Element("geom", name=f"terrain_{i}", type="box", pos="%.6f %.6f %.6f" % tuple(b[:3]),
+                                       size="%.6f %.6f %.6f" % tuple(b[3:6]), euler="0 0 %.6f" % b[6], friction="1 .005 .0001",
+                                       contype="1", conaffinity="1", condim="3", rgba=".55 .5 .45 1"))
     if visual:
         root.find("compiler").set("meshdir", str(ASSETS / "meshes"))
         root.find("asset").extend(ET.fromstring("""<a>

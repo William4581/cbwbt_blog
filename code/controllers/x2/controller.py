@@ -14,6 +14,7 @@ preview: the next second of the reference motion, preview.qpos[0] is now.
 
 import ctypes as ct
 import os
+from types import SimpleNamespace
 from time import thread_time
 from pathlib import Path
 import subprocess
@@ -28,7 +29,8 @@ def compiled(name):
     source = Path(__file__).with_name(name + ".c")
     library = source.with_suffix(".so")
     package = Path(mujoco.__file__).parent
-    if not library.exists() or library.stat().st_mtime_ns < source.stat().st_mtime_ns:
+    newest = max(source.stat().st_mtime_ns, source.with_name("terrain.h").stat().st_mtime_ns)
+    if not library.exists() or library.stat().st_mtime_ns < newest:
         temporary = source.with_suffix(f".{os.getpid()}.so")
         subprocess.run(
             [
@@ -52,10 +54,45 @@ def compiled(name):
     return ct.CDLL(str(library))
 
 
+# Without a deadline every command plans the full horizon, whatever the computer's load: repeatable runs for development.
+# On terrain the limbs touch boxes and both estimator and planner take longer: two 5 ms ticks instead of one.
+BUDGET = float(os.environ.get("CBWBT_BUDGET", .0047))
+BUDGET_TERRAIN = float(os.environ.get("CBWBT_BUDGET", .0095))
+# Clock of the reference on terrain: lag along the path that is tolerated, lag over which the clock slows to its lowest rate, that rate.
+CLOCK = [float(x) for x in os.environ.get("CBWBT_CLOCK", ".08,.15,.15").split(",")]
+
+
+class Window:
+    """Frames of a clip read at a real-valued position and rate: poses interpolated, velocities scaled."""
+
+    def __init__(self, ref, start, rate, count=51):
+        x = np.minimum(start + rate * np.arange(count), len(ref) - 1)
+        i = np.minimum(x.astype(int), len(ref) - 2)
+        w = x - i
+        scale = np.where(x < len(ref) - 1, rate, 0.)
+
+        def mix(a, quat=()):
+            f = w.reshape(-1, *([1] * (a.ndim - 1)))
+            out = (1 - f) * a[i] + f * a[i + 1]
+            for sl in quat:
+                sign = np.where((a[i][..., sl] * a[i + 1][..., sl]).sum(-1, keepdims=True) < 0, -1., 1.)
+                q = (1 - f) * a[i][..., sl] + f * sign * a[i + 1][..., sl]
+                out[..., sl] = q / np.linalg.norm(q, axis=-1, keepdims=True)
+            return out
+
+        self.qpos, self.pos, self.quat = mix(ref.qpos, [slice(3, 7)]), mix(ref.pos), mix(ref.quat, [slice(0, 4)])
+        self.qvel, self.lin = mix(ref.qvel) * scale[:, None], mix(ref.lin) * scale[:, None, None]
+
+    def __len__(self):
+        return len(self.qpos)
+
+
 class Controller:
     """Fuse the readings first, then use the remaining time for the control horizon."""
 
     SENSORS = "stream"
+    ref = None
+    budget = BUDGET
 
     def __init__(self, model):
         self.nominal = model.__copy__()
@@ -115,6 +152,31 @@ class Controller:
                 P = 0.5 * (P + P.T)
             self.rise[i] = q, v, u, K
 
+    def terrain(self, model):
+        """Use a model of the same robot with box terrain on its world body. Call before reset()."""
+        self.nominal = model.__copy__()
+        self.m = model.__copy__()
+        self.d = mujoco.MjData(self.m)
+        boxes = (model.geom_bodyid == 0) & (model.geom_type == mujoco.mjtGeom.mjGEOM_BOX)
+        self.budget = BUDGET_TERRAIN if boxes.any() else BUDGET
+
+    def clip(self, ref):
+        """Give the whole reference. The controller then keeps its own clock and slows it while the robot is behind. Call before reset()."""
+        self.ref, self.phase, self.rate = ref, 0., 1.
+
+    def clock(self, position):
+        """Advance the clock by one command and return the preview. `position` is the pelvis as estimated."""
+        ref, i = self.ref, min(int(self.phase), len(self.ref) - 1)
+        v = ref.qvel[i, :3]
+        speed, rate = np.linalg.norm(v), 1.
+        if speed > .15:
+            lag = (ref.qpos[i, :3] - position) @ v / speed
+            rate = float(np.clip(1 - (lag - CLOCK[0]) / CLOCK[1], CLOCK[2], 1))
+        self.rate += .5 * (rate - self.rate)
+        view = Window(ref, self.phase, self.rate)
+        self.phase = min(self.phase + self.rate, len(ref) - 1.)
+        return view
+
     def reset(self, obs, preview):
         self.model = self.nominal.__copy__()
         self.state = mujoco.MjData(self.model)
@@ -125,7 +187,7 @@ class Controller:
         mujoco.mj_resetData(self.m, self.d)
 
     def act(self, obs, preview):
-        deadline = thread_time() + 0.0047
+        deadline = thread_time() + self.budget
         rows = np.ascontiguousarray(
             np.hstack((obs.gyro, obs.accel, obs.quat, obs.joint_pos, obs.joint_vel)), dtype=float
         )
@@ -144,6 +206,8 @@ class Controller:
         d = self.d
         d.qpos[:], d.qvel[:], d.ctrl[:] = state.qpos, state.qvel, state.ctrl
         d.qacc_warmstart.fill(0)
+        if self.ref is not None:
+            preview = self.clock(state.qpos[:3])
         arrays = [
             self.work,
             self.out,

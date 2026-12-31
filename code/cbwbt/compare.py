@@ -25,7 +25,7 @@ def main():
     p.add_argument("--workers", type=int, default=max(1, min(4, (os.cpu_count() or 4) // 4)), help="episodes at once; too many slow each other down, which counts as delay")
     a = p.parse_args()
     clips = [c for c in a.clips.read_text().split("\n") if c.strip()]
-    jobs = [(str(a.root / c), s, cond, 50, True) for cond in DELAY for c in clips for s in range(a.seeds)]
+    jobs = [(str(a.root / c), s, cond, 50, True, 0, False, 1., False, False, False) for cond in DELAY for c in clips for s in range(a.seeds)]
     print(f"{len(clips)} clips, {a.seeds} draws each\n\n{'controller':<12} {'command delay':<25} {'finished':>9} {'joint error':>12} {'position error':>15} "
           f"{'step: typical':>14} {'slowest':>9}")
     for folder in a.controllers:

@@ -47,6 +47,38 @@ def load(path):
     return Reference(qpos, qvel, pos, quat, lin, ang)
 
 
+def slow(ref, factor):
+    """The same motion stretched in time by `factor` (> 1 is slower): poses interpolated, velocities divided."""
+    if factor == 1:
+        return ref
+    n = int(round((len(ref) - 1) * factor)) + 1
+    x = np.linspace(0, len(ref) - 1, n)
+    i = np.minimum(x.astype(int), len(ref) - 2)
+    w = x - i
+
+    def mix(a, quat=None):
+        u, v = a[i], a[i + 1]
+        f = w.reshape(-1, *([1] * (a.ndim - 1)))
+        if quat is None:
+            return (1 - f) * u + f * v
+        out = (1 - f) * u + f * v
+        for sl in quat:  # shorter arc, then renormalize
+            sign = np.sign((u[..., sl] * v[..., sl]).sum(-1, keepdims=True))
+            sign[sign == 0] = 1
+            q = (1 - f) * u[..., sl] + f * sign * v[..., sl]
+            out[..., sl] = q / np.linalg.norm(q, axis=-1, keepdims=True)
+        return out
+
+    return Reference(mix(ref.qpos, [slice(3, 7)]), mix(ref.qvel) / factor, mix(ref.pos), mix(ref.quat, [slice(0, 4)]),
+                     mix(ref.lin) / factor, mix(ref.ang) / factor)
+
+
+def terrain(path):
+    """Boxes of a clip's terrain, rows (x, y, z, half x, half y, half z, yaw); none for a clip on the flat floor."""
+    with np.load(path) as d:
+        return d["boxes"].astype(float).reshape(-1, 7) if "boxes" in d else np.zeros((0, 7))
+
+
 def body_state(model, data, ids, out=None):
     """Pose and world velocity of body origins after mj_forward: [N,3], [N,4], [N,3], [N,3]."""
     vel = np.empty((len(ids), 6))
